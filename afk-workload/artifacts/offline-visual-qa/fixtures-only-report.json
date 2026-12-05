@@ -1,0 +1,36 @@
+{
+  "type": "offline-engine-fixture-rendering-not-http-e2e",
+  "createdAt": "2026-12-05T05:57:34.421Z",
+  "reports": [
+    {
+      "name": "desktop-empty",
+      "path": "/Users/yoonseon/Desktop/afk-workload/artifacts/offline-visual-qa/desktop-empty.html",
+      "status": "fixture prepared; not rendered"
+    },
+    {
+      "name": "desktop-request",
+      "path": "/Users/yoonseon/Desktop/afk-workload/artifacts/offline-visual-qa/desktop-request.html",
+      "status": "fixture prepared; not rendered"
+    },
+    {
+      "name": "desktop-preview",
+      "path": "/Users/yoonseon/Desktop/afk-workload/artifacts/offline-visual-qa/desktop-preview.html",
+      "status": "fixture prepared; not rendered"
+    },
+    {
+      "name": "desktop-result",
+      "path": "/Users/yoonseon/Desktop/afk-workload/artifacts/offline-visual-qa/desktop-result.html",
+      "status": "fixture prepared; not rendered"
+    },
+    {
+      "name": "mobile-preview-390",
+      "path": "/Users/yoonseon/Desktop/afk-workload/artifacts/offline-visual-qa/mobile-preview-390.html",
+      "status": "fixture prepared; not rendered"
+    },
+    {
+      "name": "mobile-preview-320",
+      "path": "/Users/yoonseon/Desktop/afk-workload/artifacts/offline-visual-qa/mobile-preview-320.html",
+      "status": "fixture prepared; not rendered"
+    }
+  ]
+}

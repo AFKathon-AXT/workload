@@ -1,0 +1,16 @@
+{
+  "type": "offline-engine-fixture-rendering-not-http-e2e",
+  "createdAt": "2026-12-05T05:50:08.097Z",
+  "reports": [
+    {
+      "name": "desktop-empty",
+      "exitCode": null,
+      "signal": "SIGABRT",
+      "screenshot": "/Users/yoonseon/Desktop/afk-workload/artifacts/offline-visual-qa/desktop-empty.png",
+      "errors": [
+        "No DOM QA report captured."
+      ],
+      "stderr": ""
+    }
+  ]
+}
