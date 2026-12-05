@@ -1,5 +1,15 @@
 # 작업 인계 — AFK Workload / 받을까
 
+## 최신 작업 · GitHub 인계 이후
+
+- 저장소는 AFKathon-AXT/workload에 연결된 로컬 fix/handoff-workload 브랜치이며 프로젝트는 afk-workload 아래에 있다.
+- CSS 서빙 테스트는 응답을 실제 자산과 비교한다. 최신 기록은 npm test 46개 통과, npm run check 및 npm run build 통과다.
+- DevFest 디자인 시스템을 참고해 모바일 우선 560px 열, 하단 주요 버튼, 주간 일정 목록을 적용했다.
+- 새 메시지에서 이전 자동 추출값을 제거하고, 만료되거나 일정이 바뀐 검토는 입력을 유지하며 다시 계산하도록 했다. 상대가 동의한 뒤에도 저장한 협의 답장과 선택 유형을 유지한다.
+- 실제 로컬 HTTP와 Chrome에서 1440·390·320px 수락 및 새로고침 복구를 검증했다. 협의 대기·동의, 다른 탭으로 인한 검토 무효화, 개인 공간 복원도 확인했다. 상세 증거와 외부 연결 상태는 [검증 기록](docs/VERIFICATION.md)에 있다.
+
+아래는 GitHub 인계 전의 기록이다.
+
 작성일: 2026-12-05, 사용량 한도에 따른 중간 인계.
 프로젝트 루트: `/Users/yoonseon/Desktop/afk-workload`
 

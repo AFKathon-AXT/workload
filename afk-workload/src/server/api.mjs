@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { createDemoWorkspace, createEmptyWorkspace, previewPlans, applyPlan } from '../domain/engine.mjs';
+import { createDemoWorkspace, createEmptyWorkspace, previewPlans, applyPlan, planTouchesElapsedTime } from '../domain/engine.mjs';
 import { analyzeMessage, hasAI } from './ai.mjs';
 import { readState, writeState, withSession, sessionId, storageMode } from './store.mjs';
 import { calendarState, hasCalendar, connectURL, finishOAuth, importCalendar, safeSync } from './calendar.mjs';
@@ -25,6 +25,7 @@ async function bodyOf(req) {
   try { return data ? JSON.parse(data) : {}; } catch { throw new AppError('INVALID_JSON', '입력 형식을 확인해주세요.'); }
 }
 function text(value, name, max = 120) { invariant(typeof value === 'string' && value.trim() && value.length <= max, 'INVALID_INPUT', `${name}을 확인해주세요.`); return value.trim(); }
+const PREVIEW_TTL = 30 * 60_000;
 function minutes(value) { const n = Number(value); invariant(Number.isInteger(n) && n >= 1 && n <= 10080, 'INVALID_DURATION', '소요 시간을 1~10080분으로 입력해주세요.'); return n; }
 function date(value) { invariant(typeof value === 'string' && /(?:Z|[+-]\d{2}:\d{2})$/.test(value) && Number.isFinite(Date.parse(value)), 'INVALID_DATE', '날짜와 시간을 확인해주세요.'); return new Date(value).toISOString(); }
 function bool(value, fallback) { return typeof value === 'boolean' ? value : fallback; }
@@ -102,7 +103,7 @@ export async function handleAPI(req, res) {
         const preview = previewPlans(ws, requestDraft(body, state));
         const safe = cleanPreview(preview);
         state.previews[safe.id] = { ...safe, createdAt: Date.now() };
-        for (const [id, saved] of Object.entries(state.previews)) if (Date.now() - saved.createdAt > 30 * 60000) delete state.previews[id];
+        for (const [id, saved] of Object.entries(state.previews)) if (Date.now() - saved.createdAt > PREVIEW_TTL) delete state.previews[id];
         if (Object.keys(state.previews).length > 12) delete state.previews[Object.keys(state.previews)[0]];
         await writeState(key, state); return json(res, 200, { data: preview });
       }
@@ -111,12 +112,19 @@ export async function handleAPI(req, res) {
         const signature = `${body.previewId}:${body.planId}:${body.scheduleVersion}`;
         const prior = state.confirmations[idempotencyKey];
         if (prior) { invariant(prior.signature === signature, 'DUPLICATE_KEY', '요청 번호가 다른 작업에 사용됐어요. 다시 검토해주세요.', 409); return json(res, 200, { data: { ...response(state), request: publicRequest(ws.requests.find(r => r.id === prior.requestId)) } }); }
-        const preview = state.previews[body.previewId]; invariant(preview, 'PLAN_NOT_FOUND', '검토안이 만료됐어요. 다시 검토해주세요.', 409);
+        const preview = state.previews[body.previewId]; invariant(preview && Date.now() - preview.createdAt <= PREVIEW_TTL, 'PLAN_NOT_FOUND', '검토안이 만료됐어요. 다시 검토해주세요.', 409);
         await refreshCalendar(state, key);
         if (preview.scheduleVersion !== ws.version) { state.previews = {}; await writeState(key, state); throw new AppError('SCHEDULE_CHANGED', '외부 캘린더나 기존 일정이 바뀌었어요. 다시 검토해주세요.', 409, true); }
         invariant(preview.scheduleVersion === ws.version && Number(body.scheduleVersion) === ws.version, 'SCHEDULE_CHANGED', '일정이 바뀌었어요. 다시 검토해주세요.', 409);
         const selected = preview.plans.find(p => p.id === body.planId); invariant(selected?.feasible, 'INFEASIBLE_PLAN', '선택한 조건으로는 완료할 수 없어요. 다른 안을 선택해주세요.', 409);
-        if (body.replyDraft !== undefined) selected.replyDraft = text(body.replyDraft, '답장', 3000);
+        if (ws.mode === 'personal' && !selected.requiresAgreement && planTouchesElapsedTime(selected)) {
+          throw new AppError('SCHEDULE_CHANGED', '검토 중 일부 배치 시간이 지났어요. 다시 검토해주세요.', 409);
+        }
+        if (body.replyDraft !== undefined) {
+          invariant(typeof body.replyDraft === 'string' && body.replyDraft.length <= 3000,
+            'INVALID_INPUT', '답장은 3000자 이내로 입력해주세요.');
+          selected.replyDraft = body.replyDraft.trim();
+        }
         state.workspace = applyPlan(ws, preview, body.planId);
         state.confirmations[idempotencyKey] = { signature, requestId: preview.request.id };
         if (Object.keys(state.confirmations).length > 100) delete state.confirmations[Object.keys(state.confirmations)[0]];

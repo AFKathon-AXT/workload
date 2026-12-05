@@ -1,10 +1,11 @@
 const $ = (selector, root = document) => root.querySelector(selector);
 const app = $('#app');
 const dialogRoot = $('#dialog-root');
+const emptyDraft = () => ({ message: '', title: '', deadlineLocal: '', durationMinutes: '', splittable: true });
 const state = {
   workspace: null, capabilities: {}, calendar: {}, loading: true, busy: '', error: '', notice: '',
-  step: 'request', preview: null, selectedPlanId: null, result: null, extracted: null,
-  draft: { message: '', title: '', deadlineLocal: '', durationMinutes: 120, splittable: true },
+  step: 'request', preview: null, selectedPlanId: null, result: null, extracted: null, replyRecovery: null,
+  draft: emptyDraft(), autoFilled: {},
   confirmKeys: new Map(), copyStatus: '', dialog: null, dialogError: '', sequence: 0,
 };
 const paths = {
@@ -89,55 +90,90 @@ async function run(name, task) {
   catch(error){state.error=error.message || '처리하지 못했어요. 다시 시도해주세요.';}
   finally{state.busy='';render();}
 }
-function setDraftFromForm(form) {
-  if(!form)return;
-  state.draft={...state.draft,message:form.elements.message?.value ?? state.draft.message,title:form.elements.title?.value ?? state.draft.title,deadlineLocal:form.elements.deadlineLocal?.value ?? state.draft.deadlineLocal,durationMinutes:Number(form.elements.durationMinutes?.value ?? state.draft.durationMinutes),splittable:form.elements.splittable?.checked ?? state.draft.splittable};
+function focusStep() {
+  $('[data-step-heading]')?.focus();
+}
+function updatePreviewButton() {
+  const form = $('#request-form');
+  if (form) {
+    form.querySelector('button[type=submit]').disabled =
+      Boolean(state.busy) || !form.checkValidity() || !state.draft.title.trim();
+  }
+}
+function setDraftFromForm(form, changedField) {
+  if (!form) return;
+  const fields = form.elements;
+  if (state.draft.message !== fields.message.value) {
+    for (const field of Object.keys(state.autoFilled)) fields[field].value = '';
+    state.autoFilled = {};
+    state.extracted = null;
+    $('.extraction-note', form)?.remove();
+  }
+  delete state.autoFilled[changedField];
+  state.draft = {
+    message: fields.message.value,
+    title: fields.title.value,
+    deadlineLocal: fields.deadlineLocal.value,
+    durationMinutes: fields.durationMinutes.value,
+    splittable: fields.splittable.checked,
+  };
+  updatePreviewButton();
 }
 function feedback() {
   const content=state.error||state.notice;if(!content)return '';
-  return `<div class="feedback ${state.error?'error':'success'}" role="${state.error?'alert':'status'}"><span>${esc(content)}</span><button class="icon-button" data-action="dismiss" aria-label="안내 닫기">${icon('close')}</button></div>`;
+  return `<div class="feedback ${state.error?'error':'success'}" tabindex="-1" role="${state.error?'alert':'status'}"><span>${esc(content)}</span><button class="icon-button" data-action="dismiss" aria-label="안내 닫기">${icon('close')}</button></div>`;
 }
 function render() {
   if(state.loading){app.innerHTML='<div class="initial-loading" role="status">일정을 불러오고 있어요.</div>';return;}
   if(!state.workspace){app.innerHTML=`<main class="page"><h1>일정을 불러오지 못했어요</h1><p class="description muted load-error-description">${esc(state.error||'서버 실행 상태를 확인하고 다시 시도해주세요.')}</p><button class="button primary" data-action="retry-load">다시 불러오기</button></main>`;return;}
   const workspace=state.workspace;
-  app.innerHTML=`<div class="header-border"><header class="app-header"><div class="header-left"><a class="brand" href="/" aria-label="받을까 홈"><span class="brand-mark">${icon('check')}</span>받을까</a><span class="header-section">일정과 약속</span></div><div class="header-actions"><button class="button quiet" data-action="open-settings"${disabled()}>${icon('settings')}<span class="button-label">작업 시간</span></button><button class="button secondary" data-action="open-event"${disabled()}>${icon('calendar')}<span class="button-label">고정 일정 추가</span></button></div></header></div>
-  <main class="page" id="main"><div class="page-title-row"><div><h1>새 일을 받기 전에 확인해요</h1><p class="description">기존 약속을 지키면서 가능한 조건을 찾아보세요.</p></div><span class="mode-label">${workspace.mode==='demo'?'예시 체험':'내 일정'}</span></div>
-  ${workspace.mode==='demo'?`<div class="demo-banner"><div><strong>예시 일정으로 체험하고 있어요.</strong> <span class="demo-time">기준 시각 ${esc(dateLabel(workspace.referenceAt))} · 외부 캘린더에는 반영하지 않아요.</span></div><button class="button quiet compact" data-action="reset"${disabled()}>내 일정으로 시작하기</button></div>`:''}
-  ${feedback()}<div class="main-grid"><section class="request-panel" aria-label="새 요청 검토">${state.step==='preview'?renderPreview():state.step==='result'?renderResult():renderRequest()}</section><section class="workspace-panel" aria-label="기존 일정과 할 일">${renderWorkspace()}</section></div>
+  const active = document.activeElement;
+  const field = active.closest('#request-form') ? active.name : '';
+  const selection = field && typeof active.selectionStart === 'number'
+    ? [active.selectionStart, active.selectionEnd] : null;
+  app.innerHTML=`<div class="header-border"><header class="app-header"><div class="header-left"><a class="brand" href="/" aria-label="받을까 홈">받을까</a></div><div class="header-actions"><a class="button quiet" href="#workspace">일정 보기</a><button class="button quiet" data-action="open-settings"${disabled()}>${icon('settings')}<span class="button-label">작업 시간</span></button><button class="button secondary" data-action="open-event"${disabled()}>${icon('calendar')}<span class="button-label">고정 일정 추가</span></button></div></header></div>
+  <main class="page" id="main"><div class="page-title-row"><div><h1>새 일을 받기 전에 확인해요</h1><p class="description">기존 일정에 새 요청을 배치하고 가능한 조건을 확인해요.</p></div></div>
+  ${workspace.mode==='demo'?`<div class="demo-banner"><div><strong>예시 일정</strong> <span class="demo-time">기준 시각 ${esc(dateLabel(workspace.referenceAt))}</span></div><button class="button quiet compact" data-action="reset"${disabled()}>내 일정으로 돌아가기</button></div>`:''}
+  ${feedback()}<div class="main-grid"><section class="request-panel" aria-label="새 요청 검토">${state.step==='preview'?renderPreview():state.step==='result'?renderResult():renderRequest()}</section><section class="workspace-panel" id="workspace" tabindex="-1" aria-label="기존 일정과 할 일">${renderWorkspace()}</section></div>
   <footer class="workspace-footer"><span>한국 시간 기준 · ${esc(workspace.workingHours?.start||'09:00')}–${esc(workspace.workingHours?.end||'18:00')}에 작업을 배치해요.</span><span>${state.capabilities.storage==='supabase'?'서버에 저장해요':'이 기기의 서버에 저장해요'}</span></footer></main>`;
+  updatePreviewButton();
+  if (field) {
+    const current = $('#request-form')?.elements[field];
+    current?.focus({preventScroll:true});
+    if (selection) current?.setSelectionRange(...selection);
+  }
 }
 function renderRequest() {
   const d=state.draft;
-  return `<div class="request-heading"><div class="eyebrow"><span class="step-number">01</span><span>새 요청</span></div><h2>어떤 요청을 받았나요?</h2></div><form id="request-form">
+  return `<div class="request-heading"><h2 data-step-heading tabindex="-1">새 요청</h2>${state.workspace.mode==='personal'?`<button class="button secondary compact demo-entry" data-action="demo"${disabled()}>${loadingLabel('demo','예시 일정으로 체험하기')}</button>`:''}</div><form id="request-form">
   <div class="message-field"><div class="field"><label for="request-message">받은 메시지</label><textarea id="request-message" name="message" placeholder="받은 메시지를 붙여넣으세요. 예: 내일 오후 6시까지 소개 문구를 수정해주세요." maxlength="6000">${esc(d.message)}</textarea></div></div>
   <div class="extract-row"><span class="small muted">${state.capabilities.ai?'메시지에서 작업과 마감을 읽어와요.':'AI 연결 전 · 직접 입력해도 검토할 수 있어요.'}</span><button class="button quiet compact" type="button" data-action="extract"${disabled()}>${loadingLabel('extract','정보 가져오기')}</button></div>
-  ${state.extracted?`<p class="extraction-note">${state.extracted.source==='ai'?'AI가 읽은 내용이에요.':'날짜·시간 표현을 기준으로 읽었어요.'} 마감과 소요 시간을 확인해주세요.${state.extracted.warnings?.length?` ${esc(state.extracted.warnings.join(' '))}`:''}</p>`:''}
+  ${state.extracted?`<p class="extraction-note" role="status" tabindex="-1">${state.extracted.source==='ai'?'AI가 읽은 내용이에요.':'날짜·시간 표현을 기준으로 읽었어요.'}${state.capabilities.ai && state.extracted.source==='rules'?' AI 분석을 완료하지 못했어요.':''}${!d.deadlineLocal||!d.durationMinutes?' 비어 있는 마감이나 시간을 입력해주세요.':' 마감과 시간을 확인해주세요.'}</p>`:''}
   <div class="field"><label for="request-title">작업 이름</label><input id="request-title" name="title" placeholder="예: 랜딩 페이지 문구 수정" value="${esc(d.title)}" required maxlength="120" autocomplete="off"></div>
   <div class="field-row deadline-row"><div class="field"><label for="request-deadline">요청받은 마감</label><input id="request-deadline" name="deadlineLocal" type="datetime-local" placeholder="YYYY-MM-DD HH:mm" value="${esc(d.deadlineLocal)}" required><span class="field-hint">한국 시간 기준</span></div><div class="field"><label for="request-duration">필요한 시간</label><input id="request-duration" name="durationMinutes" type="number" min="1" max="10080" step="1" placeholder="분" value="${esc(d.durationMinutes||'')}" required><span class="field-hint">분 단위</span></div></div>
   <label class="checkbox-row"><input name="splittable" type="checkbox" ${d.splittable?'checked':''}><span>작업 시간을 나누어 진행할 수 있어요</span></label>
-  <div class="form-footer"><button class="button primary full" type="submit"${disabled()}>${loadingLabel('preview','수락 영향 확인하기')}</button><p class="small muted">일정은 확정하기 전까지 바뀌지 않아요.</p></div></form>`;
+  <div class="bottom-cta"><button class="button primary full" type="submit"${disabled()}>${loadingLabel('preview','수락 영향 확인하기')}</button></div></form>`;
 }
 function renderPreview() {
   const p=state.preview;if(!p)return renderRequest();const plan=selectedPlan();const anyFeasible=p.plans.some(o=>o.feasible);
   const accept=p.plans.find(o=>o.optionType==='accept');
-  return `<button class="step-back" data-action="back-request"${disabled()}>${icon('back','small-icon')}요청 수정하기</button><div class="eyebrow"><span class="step-number">02</span><span>수락 영향 확인</span></div><div class="request-summary"><h3>${esc(p.request.title)}</h3><p class="small">${esc(dateLabel(p.request.deadlineAt))}까지 · ${minutes(p.request.durationMinutes)}</p></div>
+  return `<button class="step-back" data-action="back-request"${disabled()}>${icon('back','small-icon')}요청 수정하기</button><h2 class="request-heading" data-step-heading tabindex="-1">수락 영향</h2><div class="request-summary"><h3>${esc(p.request.title)}</h3><p class="small">${esc(dateLabel(p.request.deadlineAt))}까지 · ${minutes(p.request.durationMinutes)}</p></div>
   <div class="impact-summary"><p class="verdict ${accept&&!accept.feasible?'warning':''}">${accept?.feasible?'기존 마감을 지키며 배치할 수 있어요':anyFeasible?'조건을 조율하면 진행할 수 있어요':'현재 조건으로는 배치하기 어려워요'}</p><p class="small muted">${accept?.feasible?'옮겨지는 작업과 답장을 확인하고 결정해주세요.':'가능한 대안을 선택하거나 요청 조건을 수정해주세요.'}</p><div class="impact-numbers"><div><span>새 요청에 필요한 시간</span><strong>${minutes(p.summary.requestedMinutes)}</strong></div><div><span>마감 전 배치 가능한 시간</span><strong>${minutes(p.summary.availableMinutes)}</strong></div>${p.summary.shortageMinutes>0?`<div><span>부족한 시간</span><strong>${minutes(p.summary.shortageMinutes)}</strong></div>`:''}</div></div>
   <h3 class="section-subtitle">어떤 조건으로 답할까요?</h3><div class="option-list" role="group" aria-label="요청 처리 선택지">${p.plans.map(option=>`<button type="button" class="option ${option.id===plan?.id?'selected':''} ${option.feasible?'':'unavailable'}" data-action="select-plan" data-id="${esc(option.id)}" aria-pressed="${option.id===plan?.id}" ${!option.feasible||state.busy?'disabled':''}><span class="radio-mark" aria-hidden="true"></span><span><strong>${esc(option.label)}</strong><span class="option-description">${esc(option.description)}</span>${option.requiresAgreement&&option.feasible?'<span class="agreement-label">상대방 확인이 필요해요</span>':''}</span></button>`).join('')}</div>
   ${p.warnings?.length?`<ul class="warning-list">${p.warnings.map(w=>`<li>${esc(w)}</li>`).join('')}</ul>`:''}
-  ${plan?.feasible?`${renderChanges(plan)}${renderReply(plan.replyDraft,'preview-reply')}${plan.requiresAgreement?`<p class="agreement-note">${icon('info')}<span>협의안으로 저장해요. 동의받기 전에는 기존 일정을 바꾸지 않아요.</span></p>`:''}<button class="button primary full" data-action="confirm-plan"${disabled()}>${loadingLabel('confirm',plan.requiresAgreement?'협의안 저장하기':'이 일정으로 수락하기')}</button>`:`<button class="button secondary full" data-action="back-request"${disabled()}>요청 조건 수정하기</button>`}`;
+  ${plan?.feasible?`${renderChanges(plan)}${renderReply(plan.replyDraft,'preview-reply')}${plan.requiresAgreement?`<p class="agreement-note">${icon('info')}<span>협의안으로 저장해요. 동의받기 전에는 기존 일정을 바꾸지 않아요.</span></p>`:''}<div class="bottom-cta"><button class="button primary full" data-action="confirm-plan"${disabled()}>${loadingLabel('confirm',plan.requiresAgreement?'협의안 저장하기':'이 일정으로 수락하기')}</button></div>`:`<button class="button secondary full" data-action="back-request"${disabled()}>요청 조건 수정하기</button>`}`;
 }
 function renderChanges(plan) {
   return `<h3 class="section-subtitle">일정은 이렇게 바뀌어요</h3><ul class="change-list"><li class="change-item"><strong>${esc(state.preview.request.title)} <span class="small muted">· 새 작업</span></strong><div class="change-times"><span class="after">${esc(blockLabel(plan.blocks))}</span></div></li>${(plan.changes||[]).map(change=>`<li class="change-item"><strong>${esc(change.title)}</strong><div class="change-times"><span class="before"><b>기존</b>${esc(blockLabel(change.before))}</span><span class="after"><b>변경</b>${esc(blockLabel(change.after))}</span></div></li>`).join('')}</ul>${!plan.changes?.length?'<p class="no-change">기존 작업의 배치는 그대로 유지해요.</p>':''}`;
 }
 function renderReply(reply,id) {
-  return `<div class="field reply-field"><div class="field-label-row"><label for="${id}">상대방에게 보낼 답장</label><button type="button" class="button quiet compact" data-action="copy-reply" data-target="${id}"${disabled()}>${icon('copy','small-icon')}복사</button></div><textarea id="${id}" placeholder="상대방에게 보낼 답장을 작성하세요." rows="5">${esc(reply)}</textarea>${state.copyStatus?`<p class="copy-status" role="status">${esc(state.copyStatus)}</p>`:''}<span class="field-hint">필요한 부분을 수정해서 직접 보내세요.</span></div>`;
+  return `<div class="field reply-field"><div class="field-label-row"><label for="${id}">상대방에게 보낼 답장</label><button type="button" class="button quiet compact" data-action="copy-reply" data-target="${id}"${disabled()}>${icon('copy','small-icon')}복사</button></div><textarea id="${id}" placeholder="상대방에게 보낼 답장을 작성하세요." maxlength="3000" rows="5">${esc(reply)}</textarea>${state.copyStatus?`<p class="copy-status" role="status">${esc(state.copyStatus)}</p>`:''}<span class="field-hint">필요한 부분을 수정해서 직접 보내세요.</span></div>`;
 }
 function renderResult() {
   const r=state.result;if(!r)return renderRequest();const waiting=r.status==='waiting';
-  return `<div class="eyebrow"><span class="step-number">03</span><span>검토 결과</span></div><div class="result-heading"><span class="result-icon ${waiting?'waiting':''}">${icon(waiting?'clock':'check')}</span><h2>${waiting?'협의안을 저장했어요':r.status==='declined'?'요청을 거절로 기록했어요':'작업을 일정에 반영했어요'}</h2></div><p class="result-info">${waiting?'상대방의 답을 받은 뒤 합의한 조건을 일정에 반영하세요. 기존 일정은 그대로예요.':r.status==='declined'?'기존 일정은 그대로 유지해요.':'기존 마감을 유지하면서 작업을 배치했어요.'}</p>
+  return `<div class="result-heading"><span class="result-icon ${waiting?'waiting':''}">${icon(waiting?'clock':'check')}</span><h2 data-step-heading tabindex="-1">${waiting?'협의안을 저장했어요':r.status==='declined'?'요청을 거절로 기록했어요':'작업을 일정에 반영했어요'}</h2></div><p class="result-info">${waiting?'상대방의 답을 받은 뒤 합의한 조건을 일정에 반영하세요. 기존 일정은 그대로예요.':r.status==='declined'?'기존 일정은 그대로 유지해요.':'기존 마감을 유지하면서 작업을 배치했어요.'}</p>
   <div class="result-detail"><div class="detail-row"><span>작업</span><strong>${esc(r.title)}</strong></div><div class="detail-row"><span>${waiting?'제안한 마감':'마감'}</span><strong>${esc(dateLabel(r.deadlineAt))}</strong></div><div class="detail-row"><span>작업 시간</span><strong>${minutes(r.durationMinutes)}</strong></div><div class="detail-row"><span>상태</span><strong>${esc(statusName[r.status]||r.status)}</strong></div><div class="detail-row"><span>캘린더</span><strong>${waiting||r.status==='declined'?'기존 일정 유지':state.workspace.mode==='demo'?'예시 일정에 반영':state.calendar.connected?(state.calendar.syncError?'외부 반영 재시도 필요':'연결됨'):'앱 일정에 저장'}</strong></div></div>
-  ${renderReply(r.replyDraft||'','result-reply')}${waiting?`<div class="result-actions"><button class="button secondary" data-action="request-agree" data-id="${esc(r.id)}"${disabled()}>동의받은 조건으로 반영하기</button><button class="button quiet danger" data-action="request-decline" data-id="${esc(r.id)}"${disabled()}>요청 거절하기</button></div>`:''}<button class="button primary full" data-action="new-request"${disabled()}>다른 요청 검토하기</button>`;
+  ${renderReply(r.replyDraft||'','result-reply')}${waiting?`<div class="result-actions"><button class="button secondary" data-action="request-agree" data-id="${esc(r.id)}"${disabled()}>동의받은 조건으로 반영하기</button><button class="button quiet danger" data-action="request-decline" data-id="${esc(r.id)}"${disabled()}>요청 거절하기</button></div>`:''}<div class="bottom-cta"><button class="button primary full" data-action="new-request"${disabled()}>다른 요청 검토하기</button></div>`;
 }
 function calendarEntries() {
   const ws=state.workspace;const plan=state.step==='preview'?selectedPlan():null;
@@ -160,14 +196,14 @@ function renderWorkspace() {
   const today=dayKey(ws.mode==='demo'?ws.referenceAt:new Date().toISOString());
   const range=`${dateParts(`${keys[0]}T12:00:00+09:00`,{month:'numeric',day:'numeric'})} – ${dateParts(`${keys[6]}T12:00:00+09:00`,{month:'numeric',day:'numeric'})}`;
   return `<div class="section-heading"><h2>${previewing?'변경 후 일정 미리보기':'일정과 할 일'}</h2><div class="inline-actions"><button class="button quiet compact" data-action="open-task"${disabled()}>${icon('plus','small-icon')}할 일 추가</button></div></div><div class="calendar-meta"><span class="small muted mono">${esc(range)}</span><div class="legend"><span class="legend-item"><i class="legend-swatch"></i>고정</span><span class="legend-item"><i class="legend-swatch flexible"></i>조정 가능</span>${previewing?'<span class="legend-item"><i class="legend-swatch new"></i>새 요청</span>':''}</div></div>
-  ${!hasData?`<div class="empty-state"><div class="empty-icon">${icon('calendar')}</div><h3>기존 약속부터 준비해요</h3><p>일정과 할 일을 추가하거나, 예시 일정으로 새 요청을 검토해보세요.</p><div class="button-row"><button class="button primary" data-action="demo"${disabled()}>${loadingLabel('demo','예시 일정으로 체험하기')}</button><button class="button secondary" data-action="open-task"${disabled()}>직접 추가하기</button></div></div>`:`<div class="calendar-shell"><div class="calendar-days">${keys.map(key=>`<div class="calendar-day-heading ${key===today?'today':''}"><div class="day-name">${esc(dateParts(`${key}T12:00:00+09:00`,{weekday:'short'}))}</div><span class="day-date">${Number(key.slice(-2))}</span></div>`).join('')}</div><div class="calendar-columns">${keys.map(key=>{const dayEntries=entriesForDay(entries,key);return `<div class="calendar-column">${dayEntries.map(eventHTML).join('')||'<p class="calendar-empty">일정 없음</p>'}</div>`;}).join('')}</div><div class="calendar-footer"><span>${previewing?'점선은 이동한 작업이에요. 확정 전에는 저장하지 않아요.':'고정 일정과 확정된 작업을 함께 표시해요.'}</span><span>7일</span></div></div><div class="mobile-calendar">${keys.map(key=>{const dayEntries=entriesForDay(entries,key);return `<div class="mobile-day"><div class="mobile-day-label ${key===today?'today':''}">${esc(dateParts(`${key}T12:00:00+09:00`,{weekday:'short'}))}<strong>${Number(key.slice(-2))}</strong></div><div class="mobile-events">${dayEntries.map(eventHTML).join('')||'<p class="calendar-empty">일정이 없어요</p>'}</div></div>`;}).join('')}</div>`}
+  ${!hasData?`<div class="empty-state"><h3>기존 약속부터 준비해요</h3><p>할 일이나 수업·미팅을 추가할 수 있어요.</p><div class="button-row"><button class="button secondary" data-action="open-task"${disabled()}>직접 추가하기</button></div></div>`:`<div class="agenda">${keys.map(key=>{const dayEntries=entriesForDay(entries,key);return `<div class="agenda-day"><div class="agenda-day-label ${key===today?'today':''}">${esc(dateParts(`${key}T12:00:00+09:00`,{weekday:'short'}))}<strong>${Number(key.slice(-2))}</strong></div><div class="agenda-events">${dayEntries.map(eventHTML).join('')||'<p class="calendar-empty">일정이 없어요</p>'}</div></div>`;}).join('')}</div>`}
   <div class="connection-row"><div class="connection-info">${icon('link')}<span>${ws.mode==='demo'?'예시 체험 · 실제 캘린더와 분리돼요':state.calendar.connected?`외부 캘린더 연결됨${state.calendar.lastSyncedAt?` · ${timeLabel(state.calendar.lastSyncedAt)} 동기화`:''}`:'외부 캘린더 미연결 · 직접 추가할 수 있어요'}</span></div>${ws.mode!=='demo'?(state.calendar.connected?`<button class="button quiet" data-action="calendar-sync"${disabled()}>${loadingLabel('sync','동기화하기')}</button>`:state.capabilities.calendar?'<a class="button quiet" href="/api/calendar/connect">연결하기</a>':''):''}</div>
   ${state.calendar.syncError?`<p class="warning-note">${icon('info')}<span>${esc(state.calendar.syncError)}</span></p>`:''}
   ${renderTasks()}${renderSavedRequests()}`;
 }
 function renderTasks() {
   const ws=state.workspace;
-  return `<section class="tasks-section"><div class="section-heading"><h3>해야 할 일 <span class="muted small">${ws.tasks.length}</span></h3>${ws.mode!=='demo'?`<button class="button quiet compact" data-action="demo"${disabled()}>예시 일정 체험</button>`:''}</div>${!ws.tasks.length?'<p class="empty-tasks">공부·과제·프리랜서 작업을 추가해보세요.</p>':`<ul class="task-list">${ws.tasks.map(task=>`<li class="task-item"><span class="task-symbol ${task.category==='study'?'study':''}">${icon(task.category==='study'?'book':task.category==='freelance'?'briefcase':'clock','small-icon')}</span><div class="task-content"><div class="task-title">${esc(task.title)}</div><div class="task-meta"><span>${minutes(task.remainingMinutes)}</span><span>${esc(dateLabel(task.deadlineAt))} 마감</span><span>${task.movable?'배치 조정 가능':'배치 고정'}${task.requiresAgreement?' · 이동 시 협의':''}</span></div></div><div class="task-actions"><button class="icon-button" data-action="edit-task" data-id="${esc(task.id)}" aria-label="${esc(task.title)} 수정"${disabled()}>${icon('pencil')}</button><button class="icon-button danger" data-action="delete-task" data-id="${esc(task.id)}" aria-label="${esc(task.title)} 삭제"${disabled()}>${icon('trash')}</button></div></li>`).join('')}</ul>`}${ws.events.some(e=>e.source==='manual')?`<details class="small fixed-event-details"><summary class="muted">직접 추가한 고정 일정 관리</summary><ul class="task-list">${ws.events.filter(e=>e.source==='manual').map(event=>`<li class="task-item"><div class="task-content"><div class="task-title">${esc(event.title)}</div><div class="task-meta">${esc(blockLabel([event]))}</div></div><button class="icon-button danger" data-action="delete-event" data-id="${esc(event.id)}" aria-label="${esc(event.title)} 삭제"${disabled()}>${icon('trash')}</button></li>`).join('')}</ul></details>`:''}</section>`;
+  return `<section class="tasks-section"><div class="section-heading"><h3>해야 할 일 <span class="muted small">${ws.tasks.length}</span></h3></div>${!ws.tasks.length?'<p class="empty-tasks">공부·과제·프리랜서 작업을 추가해보세요.</p>':`<ul class="task-list">${ws.tasks.map(task=>`<li class="task-item"><span class="task-symbol ${task.category==='study'?'study':''}">${icon(task.category==='study'?'book':task.category==='freelance'?'briefcase':'clock','small-icon')}</span><div class="task-content"><div class="task-title">${esc(task.title)}</div><div class="task-meta"><span>${minutes(task.remainingMinutes)}</span><span>${esc(dateLabel(task.deadlineAt))} 마감</span><span>${task.movable?'배치 조정 가능':'배치 고정'}${task.requiresAgreement?' · 이동 시 협의':''}</span></div></div><div class="task-actions"><button class="icon-button" data-action="edit-task" data-id="${esc(task.id)}" aria-label="${esc(task.title)} 수정"${disabled()}>${icon('pencil')}</button><button class="icon-button danger" data-action="delete-task" data-id="${esc(task.id)}" aria-label="${esc(task.title)} 삭제"${disabled()}>${icon('trash')}</button></div></li>`).join('')}</ul>`}${ws.events.some(e=>e.source==='manual')?`<details class="small fixed-event-details"><summary class="muted">직접 추가한 고정 일정 관리</summary><ul class="task-list">${ws.events.filter(e=>e.source==='manual').map(event=>`<li class="task-item"><div class="task-content"><div class="task-title">${esc(event.title)}</div><div class="task-meta">${esc(blockLabel([event]))}</div></div><button class="icon-button danger" data-action="delete-event" data-id="${esc(event.id)}" aria-label="${esc(event.title)} 삭제"${disabled()}>${icon('trash')}</button></li>`).join('')}</ul></details>`:''}</section>`;
 }
 function renderSavedRequests() {
   const records=[...(state.workspace.requests||[])].reverse();if(!records.length)return '';
@@ -187,28 +223,41 @@ function openDialog(kind,id) {
   }else{
     title='작업 가능한 시간';const wh=state.workspace.workingHours;body=`<p class="dialog-note">고정 일정을 제외하고, 이 시간 안에서 작업을 배치해요.</p><div class="field-row"><div class="field"><label for="work-start">시작 시간</label><input id="work-start" name="start" type="time" placeholder="09:00" value="${esc(wh.start)}" required></div><div class="field"><label for="work-end">종료 시간</label><input id="work-end" name="end" type="time" placeholder="18:00" value="${esc(wh.end)}" required></div></div><span class="field-label">작업 가능한 요일</span><div class="day-toggles">${[[1,'월'],[2,'화'],[3,'수'],[4,'목'],[5,'금'],[6,'토'],[7,'일']].map(([day,label])=>`<label class="day-toggle"><input name="days" type="checkbox" value="${day}" ${wh.days.includes(day)?'checked':''}><span>${label}</span></label>`).join('')}</div>${state.calendar.connected?`<div class="disconnect-section"><p class="small muted">외부 캘린더 연결을 해제해도 앱에 저장한 작업은 유지해요.</p><button class="button quiet danger" type="button" data-action="calendar-disconnect">캘린더 연결 해제하기</button></div>`:''}`;
   }
-  dialogRoot.innerHTML=`<dialog class="dialog" aria-labelledby="dialog-title"><form id="dialog-form"><div class="dialog-header"><h2 id="dialog-title">${title}</h2><button class="icon-button" type="button" data-action="close-dialog" aria-label="닫기">${icon('close')}</button></div><div class="dialog-body"><div id="dialog-error" class="dialog-error" role="alert"></div>${body}</div><div class="dialog-footer"><button class="button secondary" type="button" data-action="close-dialog">닫기</button><button class="button primary" id="dialog-save" type="submit">${kind==='settings'?'작업 시간 저장하기':task?'변경 저장하기':'추가하기'}</button></div></form></dialog>`;
+  dialogRoot.innerHTML=`<dialog class="dialog" aria-labelledby="dialog-title"><form id="dialog-form"><div class="dialog-header"><h2 id="dialog-title">${title}</h2><button class="icon-button" type="button" data-action="close-dialog" aria-label="닫기">${icon('close')}</button></div><div class="dialog-body"><div id="dialog-error" class="dialog-error" role="alert"></div>${body}</div><div class="dialog-footer"><button class="button secondary" type="button" data-action="close-dialog">닫기</button><button class="button primary" id="dialog-save" type="submit">${kind==='settings'||task?'저장하기':'추가하기'}</button></div></form></dialog>`;
   const dialog=$('dialog',dialogRoot);dialog.showModal();dialog.addEventListener('cancel',(event)=>{if(state.busy==='dialog')event.preventDefault();});dialog.addEventListener('close',()=>{state.dialog=null;dialogRoot.innerHTML='';},{once:true});
 }
 function closeDialog(){const dialog=$('dialog',dialogRoot);if(dialog)dialog.close();}
 function invalidatedWorkspace(data){updateWorkspace(data);state.preview=null;state.selectedPlanId=null;if(state.step==='preview')state.step='request';}
 
 document.addEventListener('input',(event)=>{
-  if(event.target.closest('#request-form')){setDraftFromForm($('#request-form'));state.sequence++;}
-  if(event.target.id==='preview-reply'){const plan=selectedPlan();if(plan)plan.replyDraft=event.target.value;state.copyStatus='';}
+  if(event.target.closest('#request-form')){setDraftFromForm($('#request-form'), event.target.name);state.sequence++;}
+  if(event.target.id==='preview-reply'){const plan=selectedPlan();if(plan){plan.replyDraft=event.target.value;plan.replyEdited=true;}state.copyStatus='';}
   if(event.target.id==='result-reply'){if(state.result)state.result.replyDraft=event.target.value;state.copyStatus='';}
 });
-document.addEventListener('change',(event)=>{if(event.target.closest('#request-form')){setDraftFromForm($('#request-form'));state.sequence++;}});
 document.addEventListener('submit',async(event)=>{
   if(event.target.id==='request-form'){
     event.preventDefault();setDraftFromForm(event.target);const d=state.draft;
     if(!toISO(d.deadlineLocal)){state.error='마감 날짜와 시간을 확인해주세요.';render();return;}
     const sequence=++state.sequence;
+    const draftKey = JSON.stringify(d);
     await run('preview',async()=>{
       const preview=await api('/api/plans/preview',{method:'POST',body:{title:d.title.trim(),message:d.message,deadlineAt:toISO(d.deadlineLocal),durationMinutes:Number(d.durationMinutes),splittable:d.splittable}});
       if(sequence!==state.sequence){state.notice='입력이 바뀌었어요. 다시 검토해주세요.';return;}
+      if (state.replyRecovery?.draftKey === draftKey) {
+        for (const plan of preview.plans) {
+          const saved = state.replyRecovery.plans.get(plan.optionType);
+          if (saved && plan.feasible && saved.proposedDeadlineAt === plan.proposedDeadlineAt &&
+              saved.durationMinutes === plan.durationMinutes && saved.requiresAgreement === plan.requiresAgreement) {
+            plan.replyDraft = saved.replyDraft;
+            plan.replyEdited = true;
+          }
+        }
+      }
+      state.replyRecovery = null;
       state.preview=preview;state.selectedPlanId=preview.plans.find(p=>p.feasible)?.id||null;state.step='preview';state.copyStatus='';
     });
+    if (state.step === 'preview') focusStep();
+    else $('.feedback.error')?.focus();
   }else if(event.target.id==='dialog-form'){
     event.preventDefault();const form=event.target;const {kind,id}=state.dialog||{};if(!kind||state.busy)return;
     const button=$('#dialog-save');state.busy='dialog';button.disabled=true;button.innerHTML=loadingLabel('dialog','저장하고 있어요');$('#dialog-error').textContent='';for(const el of form.querySelectorAll('[data-action=close-dialog]'))el.disabled=true;
@@ -228,7 +277,7 @@ document.addEventListener('submit',async(event)=>{
         data=await api('/api/settings',{method:'PATCH',body:{workingHours:wh}});
       }
       invalidatedWorkspace(data);state.notice='저장했어요.';state.busy='';closeDialog();render();document.querySelector(`[data-action="${kind==='settings'?'open-settings':kind==='event'?'open-event':'open-task'}"]`)?.focus();
-    }catch(error){state.busy='';const errorArea=$('#dialog-error');if(errorArea)errorArea.textContent=error.message;button.disabled=false;button.textContent=kind==='settings'?'작업 시간 저장하기':id?'변경 저장하기':'추가하기';for(const el of form.querySelectorAll('[data-action=close-dialog]'))el.disabled=false;}
+    }catch(error){state.busy='';const errorArea=$('#dialog-error');if(errorArea)errorArea.textContent=error.message;button.disabled=false;button.textContent=kind==='settings'||id?'저장하기':'추가하기';for(const el of form.querySelectorAll('[data-action=close-dialog]'))el.disabled=false;}
   }
 });
 document.addEventListener('click',async(event)=>{
@@ -238,10 +287,10 @@ document.addEventListener('click',async(event)=>{
   if(action==='open-event'){openDialog('event');return;}
   if(action==='open-settings'){openDialog('settings');return;}
   if(action==='close-dialog'){closeDialog();return;}
-  if(action==='back-request'){state.step='request';state.preview=null;state.selectedPlanId=null;state.copyStatus='';render();return;}
-  if(action==='select-plan'){state.selectedPlanId=id;state.copyStatus='';render();return;}
-  if(action==='new-request'){state.step='request';state.preview=null;state.result=null;state.extracted=null;state.draft={message:'',title:'',deadlineLocal:'',durationMinutes:120,splittable:true};state.copyStatus='';render();$('#request-message')?.focus();return;}
-  if(action==='view-request'){state.result=structuredClone(state.workspace.requests.find(r=>r.id===id));state.step='result';state.copyStatus='';render();$('.request-panel')?.scrollIntoView({block:'start',behavior:'instant'});return;}
+  if(action==='back-request'){state.step='request';state.preview=null;state.selectedPlanId=null;state.copyStatus='';render();focusStep();return;}
+  if(action==='select-plan'){state.selectedPlanId=id;state.copyStatus='';render();$('.option.selected')?.focus({preventScroll:true});return;}
+  if(action==='new-request'){state.step='request';state.preview=null;state.result=null;state.extracted=null;state.draft=emptyDraft();state.autoFilled={};state.replyRecovery=null;state.copyStatus='';render();$('#request-message')?.focus();return;}
+  if(action==='view-request'){state.result=structuredClone(state.workspace.requests.find(r=>r.id===id));state.step='result';state.copyStatus='';render();focusStep();return;}
   if(action==='copy-reply'){
     const textarea=document.getElementById(button.dataset.target);if(!textarea)return;
     try{await navigator.clipboard.writeText(textarea.value);state.copyStatus='답장을 복사했어요.';const parent=textarea.closest('.field');let status=$('.copy-status',parent);if(!status){status=document.createElement('p');status.className='copy-status';status.setAttribute('role','status');textarea.after(status);}status.textContent=state.copyStatus;}
@@ -250,21 +299,69 @@ document.addEventListener('click',async(event)=>{
   if(action==='retry-load'){await load();return;}
   if(action==='demo'){
     if((state.workspace.tasks.length||state.workspace.events.length||state.workspace.requests.length)&&state.workspace.mode!=='demo'&&!confirm('현재 앱 일정 대신 예시 일정을 불러올까요? 외부 캘린더의 원본 일정은 변경하지 않아요.'))return;
-    await run('demo',async()=>{const data=await api('/api/workspace/demo',{method:'POST',body:{}});updateWorkspace(data);state.step='request';state.preview=null;state.result=null;state.extracted=null;state.draft={message:`${state.workspace.anchorDate} 오후 6시까지 랜딩 페이지 문구를 수정해주세요. 작업에는 2시간이 필요해요.`,title:'랜딩 페이지 문구 수정',deadlineLocal:`${state.workspace.anchorDate}T18:00`,durationMinutes:120,splittable:true};});return;
+    await run('demo',async()=>{const data=await api('/api/workspace/demo',{method:'POST',body:{}});updateWorkspace(data);state.notice='';state.replyRecovery=null;state.step='request';state.preview=null;state.result=null;state.extracted=null;state.draft={message:`${state.workspace.anchorDate} 오후 6시까지 랜딩 페이지 문구를 수정해주세요. 작업에는 2시간이 필요해요.`,title:'랜딩 페이지 문구 수정',deadlineLocal:`${state.workspace.anchorDate}T18:00`,durationMinutes:120,splittable:true};state.autoFilled={title:true,deadlineLocal:true,durationMinutes:true};});
+    if (state.workspace.mode === 'demo') focusStep();
+    return;
   }
   if(action==='reset'){
     if(!confirm('예시 체험을 마치고 내 일정으로 돌아갈까요? 예시에서 수정한 내용은 사라져요.'))return;
-    await run('reset',async()=>{updateWorkspace(await api('/api/workspace/reset',{method:'POST',body:{}}));state.step='request';state.preview=null;state.result=null;state.extracted=null;state.draft={message:'',title:'',deadlineLocal:'',durationMinutes:120,splittable:true};});return;
+    await run('reset',async()=>{updateWorkspace(await api('/api/workspace/reset',{method:'POST',body:{}}));state.step='request';state.preview=null;state.result=null;state.extracted=null;state.draft=emptyDraft();state.autoFilled={};state.replyRecovery=null;});return;
   }
   if(action==='extract'){
     setDraftFromForm($('#request-form'));
     if(!state.draft.message.trim()){state.error='받은 메시지를 먼저 입력해주세요.';render();$('#request-message')?.focus();return;}
     const sequence=++state.sequence;
-    await run('extract',async()=>{const result=await api('/api/requests/analyze',{method:'POST',body:{message:state.draft.message}});if(sequence!==state.sequence){state.notice='입력이 바뀌었어요. 다시 읽어와주세요.';return;}state.extracted=result;if(result.title)state.draft.title=result.title;if(result.deadlineAt)state.draft.deadlineLocal=toLocal(result.deadlineAt);if(result.durationMinutes)state.draft.durationMinutes=result.durationMinutes;});return;
+    await run('extract', async () => {
+      const result = await api('/api/requests/analyze', {method:'POST', body:{message:state.draft.message}});
+      if (sequence !== state.sequence) {
+        state.notice = '입력이 바뀌었어요. 다시 읽어와주세요.';
+        return;
+      }
+      state.extracted = result;
+      const extractedFields = {
+        title: result.title,
+        deadlineLocal: toLocal(result.deadlineAt),
+        durationMinutes: result.durationMinutes,
+      };
+      for (const [field, value] of Object.entries(extractedFields)) {
+        if (value || state.autoFilled[field]) state.draft[field] = value || '';
+        if (value) state.autoFilled[field] = true;
+        else delete state.autoFilled[field];
+      }
+    });
+    if (state.extracted) $('.extraction-note')?.focus();
+    return;
   }
   if(action==='confirm-plan'){
     const plan=selectedPlan();if(!plan?.feasible)return;const preview=state.preview;
-    await run('confirm',async()=>{const data=await api('/api/plans/confirm',{method:'POST',body:{previewId:preview.id,planId:plan.id,scheduleVersion:preview.scheduleVersion,idempotencyKey:keyFor(`${preview.id}:${plan.id}`),replyDraft:$('#preview-reply')?.value||plan.replyDraft}});updateWorkspace(data);state.result=structuredClone(data.request||state.workspace.requests.at(-1));state.step='result';state.preview=null;state.selectedPlanId=null;state.copyStatus='';});return;
+    await run('confirm', async () => {
+      try {
+        const data = await api('/api/plans/confirm', {method:'POST', body:{
+          previewId:preview.id, planId:plan.id, scheduleVersion:preview.scheduleVersion,
+          idempotencyKey:keyFor(preview.id + ':' + plan.id), replyDraft:plan.replyDraft,
+        }});
+        updateWorkspace(data);
+        state.result = structuredClone(data.request);
+        state.step = 'result';
+        state.preview = null;
+        state.selectedPlanId = null;
+        state.copyStatus = '';
+      } catch (error) {
+        if (['SCHEDULE_CHANGED', 'PLAN_NOT_FOUND'].includes(error.code)) {
+          state.replyRecovery = {
+            draftKey: JSON.stringify(state.draft),
+            plans: new Map(preview.plans.filter(option => option.replyEdited).map(option => [option.optionType, option])),
+          };
+          invalidatedWorkspace();
+          try { updateWorkspace(await api('/api/workspace')); }
+          catch { /* The preserved form still allows a new review. */ }
+        }
+        throw error;
+      }
+    });
+    if (state.error) $('.feedback.error')?.focus();
+    else if (state.step === 'result') focusStep();
+    return;
   }
   if(action==='delete-task'||action==='delete-event'){
     const item=(action==='delete-task'?state.workspace.tasks:state.workspace.events).find(t=>t.id===id);if(!item)return;
@@ -274,7 +371,10 @@ document.addEventListener('click',async(event)=>{
   if(action==='request-agree'||action==='request-decline'){
     const request=state.workspace.requests.find(r=>r.id===id);if(!request)return;
     if(action==='request-agree'&&!confirm('상대방이 이 조건에 동의했나요? 확인하면 현재 일정에 배치해요.'))return;
-    await run('request-update',async()=>{const data=await api(`/api/requests/${encodeURIComponent(id)}`,{method:'PATCH',body:{action:action==='request-agree'?'agree':'decline',idempotencyKey:keyFor(`${id}:${action}`)}});invalidatedWorkspace(data);state.result=structuredClone(state.workspace.requests.find(r=>r.id===id));state.step='result';state.notice=action==='request-agree'?'동의받은 조건을 반영했어요.':'거절로 기록했어요.';});return;
+    await run('request-update',async()=>{const data=await api(`/api/requests/${encodeURIComponent(id)}`,{method:'PATCH',body:{action:action==='request-agree'?'agree':'decline',idempotencyKey:keyFor(`${id}:${action}`)}});invalidatedWorkspace(data);state.result=structuredClone(state.workspace.requests.find(r=>r.id===id));state.step='result';});
+    if (state.error) $('.feedback.error')?.focus();
+    else focusStep();
+    return;
   }
   if(action==='calendar-sync'){await run('sync',async()=>{invalidatedWorkspace(await api('/api/calendar/sync',{method:'POST',body:{}}));state.notice=state.calendar.syncError?'일정은 저장돼 있어요. 외부 반영 상태를 확인해주세요.':'캘린더를 동기화했어요.';});return;}
   if(action==='calendar-disconnect'){
