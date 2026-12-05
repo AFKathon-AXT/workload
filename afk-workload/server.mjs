@@ -6,7 +6,7 @@ const { handleAPI } = await import('./src/server/api.mjs');
 const server = createServer(async (req, res) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'same-origin');
-  res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'");
+  res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' https://cdn.jsdelivr.net/npm/pretendard@1.3.9/; font-src 'self' https://cdn.jsdelivr.net/npm/pretendard@1.3.9/; img-src 'self' data:; connect-src 'self'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'");
   if (req.url?.startsWith('/api/')) return handleAPI(req, res);
   return serveStatic(req, res);
 });

@@ -4,10 +4,10 @@
 
 ## 실행
 
-Node.js 22 이상이 필요합니다. 외부 패키지 설치는 필요하지 않습니다.
+Node.js 22 이상이 필요합니다. 저장소를 내려받은 디렉터리의 상위에서 실행하세요. npm 패키지 설치는 필요하지 않습니다.
 
 ```sh
-cd ~/Desktop/afk-workload
+cd workload/afk-workload
 npm run dev
 ```
 
@@ -81,11 +81,11 @@ npm run build
 
 ## Vercel 배포 준비
 
-GitHub 조직의 실제 `frontend` 저장소에 이 프로젝트 내용을 넣은 뒤 Vercel에서 해당 저장소를 가져옵니다. 빌드 명령은 `npm run build`, 정적 출력은 `dist`이고 API는 `api/`의 Node 함수입니다.
+Vercel에서 GitHub의 AFKathon-AXT/workload 저장소를 가져오고 Root Directory를 afk-workload로 설정합니다. 빌드 명령은 `npm run build`, 정적 출력은 `dist`이고 API는 `api/`의 Node 함수입니다.
 
 **Vercel에서는 Supabase 저장 설정과 SQL 적용이 필수입니다.** 서버리스의 임시 디스크를 영구 저장소처럼 사용하지 않도록, 미설정 시 API가 명확한 오류를 반환합니다. 외부 모델·캘린더는 필요한 경우만 환경변수를 추가합니다. Google 콜백도 배포 주소로 바꿔야 합니다.
 
-이 작업에서는 계정 접근·GitHub 푸시·배포를 실행하지 않았습니다. 실제 Vercel 라우팅·Supabase·Google·모델 연결은 인증 정보가 있는 환경에서 검증해야 합니다.
+현재 검증 범위는 로컬 실행입니다. 실제 Vercel 라우팅·Supabase·Google·모델 연결은 인증 정보가 있는 환경에서 확인할 수 있습니다.
 
 ## 파일 구조
 

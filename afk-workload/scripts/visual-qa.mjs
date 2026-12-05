@@ -74,7 +74,7 @@ for(const scenario of scenarios){
     }catch(error){window.__qa.errors.push(String(error));}
     const node=document.createElement('pre');node.id='qa-report';node.hidden=true;node.textContent=JSON.stringify(window.__qa);document.body.append(node);
   }qaRun();`;
-  const page=html.replace(/<link rel="stylesheet"[^>]*>/,`<style>${css}</style>`).replace(/<script type="module" src="\/app.js"><\/script>/,'').replace('</body>',`<script>${bootstrap}</script><script>${client}</script><script>${driver}</script></body>`);
+  const page=html.replace(/<link rel="stylesheet" href="\/styles\.css"\s*\/>/,`<style>${css}</style>`).replace(/<script type="module" src="\/app.js"><\/script>/,'').replace('</body>',`<script>${bootstrap}</script><script>${client}</script><script>${driver}</script></body>`);
   const path=join(directory,`${scenario.name}.html`),screenshot=join(directory,`${scenario.name}.png`);
   await writeFile(path,page);
   if(fixturesOnly){

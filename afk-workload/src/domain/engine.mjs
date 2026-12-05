@@ -357,8 +357,8 @@ export function previewPlans(workspace, draft, nowISO = new Date().toISOString()
   if (!baseline) warnings.push('기존 작업도 현재 작업 가능 시간 안에 모두 배치하기 어려워요. 기존 일정과 소요 시간을 먼저 확인해주세요.');
   const acceptSchedule = baseline ? trySchedule(workspace, ctx, item) : null;
   const beforeDeadline = minutes(before(freeIntervals(ctx.windows, ctx.occupied), item.deadline));
-  let lower = 0;
-  let upper = beforeDeadline;
+  let lower = acceptSchedule ? item.duration : 0;
+  let upper = Math.max(lower, beforeDeadline);
   if (baseline) {
     while (lower < upper) {
       const amount = Math.ceil((lower + upper) / 2);
@@ -387,6 +387,21 @@ export function previewPlans(workspace, draft, nowISO = new Date().toISOString()
   return { id: randomUUID(), scheduleVersion: workspace.version, request,
     plans: [accept, negotiate, reduce],
     summary: { availableMinutes, existingMinutes: workspace.tasks.reduce((sum, task) => sum + task.remainingMinutes, 0), requestedMinutes: item.duration, shortageMinutes: shortage }, warnings };
+}
+
+export function planTouchesElapsedTime(plan, now = Date.now()) {
+  if (plan.blocks.some(item => timestamp(item.startAt) < now)) return true;
+  const elapsed = blocks => {
+    const ranges = [];
+    for (const [start, end] of normalizedBlocks(blocks)) {
+      if (start >= now) break;
+      const last = ranges.at(-1);
+      if (last && last[1] >= start) last[1] = Math.min(Math.max(last[1], end), now);
+      else ranges.push([start, Math.min(end, now)]);
+    }
+    return JSON.stringify(ranges);
+  };
+  return plan.changes.some(change => elapsed(change.before) !== elapsed(change.after));
 }
 
 export function applyPlan(workspace, preview, planId, { agreementConfirmed = false } = {}) {
@@ -425,8 +440,15 @@ export function applyPlan(workspace, preview, planId, { agreementConfirmed = fal
       remainingMinutes: request.durationMinutes, movable: true, splittable: preview.request.splittable !== false, requiresAgreement: true, blocks: structuredClone(plan.blocks) });
   }
   const oldIndex = result.requests.findIndex(item => item.id === request.id);
-  if (oldIndex >= 0) result.requests[oldIndex] = { ...request, createdAt: result.requests[oldIndex].createdAt };
-  else result.requests.push(request);
+  if (oldIndex >= 0) {
+    const previous = result.requests[oldIndex];
+    request.createdAt = previous.createdAt;
+    if (agreementConfirmed && previous.status === 'waiting') {
+      request.selectedOption = previous.selectedOption;
+      request.replyDraft = previous.replyDraft;
+    }
+    result.requests[oldIndex] = request;
+  } else result.requests.push(request);
   result.version += 1;
   return result;
 }
